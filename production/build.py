@@ -258,6 +258,94 @@ def find_beats(mix):
             if t - last > 0.30: peaks.append(t); last = t
     return peaks
 
+
+# ---------------- living-photo FX ----------------
+FXMAP = {
+ 'v01_s1':'bubbles','v01_s2':'dust','v01_s3':'dust','v01_s4':'dust',
+ 'v02_s1':'sparkle','v02_s2':'sparkle','v02_s3':'rain',
+ 'v03_s1':'dust','v03_s2':'confetti','v03_s3':'confetti',
+ 'v04_s1':'dust','v04_s2':'confetti','v04_s3':'dust',
+ 'v05_s1':'bubbles','v05_s2':'dust','v05_s3':'steam',
+ 'v06_s1':'bubbles','v06_s2':'sparkle','v06_s3':'rain',
+ 'v07_s1':'dust','v07_s2':'dust','v07_s3':'dust',
+ 'v08_s1':'sparkle','v08_s2':'sparkle','v08_s3':'bubbles',
+ 'v09_s1':'sparkle','v09_s2':'sparkle','v09_s3':'confetti',
+ 'v10_s1':'dust','v10_s2':'sparkle','v10_s3':'confetti',
+}
+CONF_COLS = [(255,90,90),(90,200,255),(255,220,90),(120,255,140),(255,140,240)]
+
+def particle_overlay(fx, t, seed):
+    ov = Image.new('RGBA', (W, H), (0,0,0,0))
+    dr = ImageDraw.Draw(ov)
+    rng = random.Random(seed)
+    n = {'bubbles':45,'dust':35,'rain':80,'steam':12,'confetti':55,'sparkle':40}.get(fx, 30)
+    for k in range(n):
+        rx, ry = rng.random(), rng.random()
+        sz = 3 + rng.random()*5; spd = 0.35 + rng.random()*0.75
+        ph = rng.random()*6.28
+        if fx == 'bubbles':
+            y = (ry*H - t*60*spd) % (H+40) - 20
+            x = rx*W + 14*math.sin(2*math.pi*(t*0.5*spd + ph))
+            a = int(90 + 60*math.sin(3*t + ph))
+            if a > 8:
+                dr.ellipse([x-sz, y-sz, x+sz, y+sz], outline=(205,232,255,a), width=2)
+                dr.ellipse([x-sz*0.4-2, y-sz*0.4-2, x-sz*0.4+2, y-sz*0.4+2], fill=(255,255,255,a))
+        elif fx == 'dust':
+            y = (ry*H + t*12*spd) % H
+            x = (rx*W + t*8*spd) % W
+            a = int(40 + 35*math.sin(2.5*t + ph))
+            if a > 8: dr.ellipse([x-1, y-1, x+1+sz*0.3, y+1+sz*0.3], fill=(255,245,220,a))
+        elif fx == 'rain':
+            ln = 18 + 18*spd
+            y = (ry*H + t*900*spd) % (H+60) - 30
+            x = (rx*W + t*180*spd) % W
+            dr.line([x, y, x-6, y+ln], fill=(190,215,255,110), width=2)
+        elif fx == 'steam':
+            y = (ry*H - t*40*spd) % (H+80) - 40
+            x = rx*W + 22*math.sin(2*math.pi*(t*0.25*spd + ph))
+            r = sz*4 + 6*math.sin(t + ph)
+            a = int(26 + 14*math.sin(1.5*t + ph))
+            if a > 8: dr.ellipse([x-r, y-r, x+r, y+r], fill=(255,255,255,a))
+        elif fx == 'confetti':
+            y = (ry*H + t*130*spd) % (H+30) - 15
+            x = rx*W + 26*math.sin(2*math.pi*(t*0.6*spd + ph))
+            c = CONF_COLS[int(ph*5/6.28) % 5]
+            dr.rectangle([x-sz/2, y-sz/2, x+sz/2, y+sz/2], fill=c+(235,))
+        elif fx == 'sparkle':
+            y, x = ry*H, rx*W
+            a = int(max(0, 200*math.sin(3*t + ph)))
+            if a > 10:
+                r2 = sz*0.9
+                dr.line([x-r2, y, x+r2, y], fill=(255,255,230,a), width=2)
+                dr.line([x, y-r2, x, y+r2], fill=(255,255,230,a), width=2)
+    return ov
+
+def warp_frame(arr, dx, dy):
+    Hh, Ww = arr.shape[:2]
+    yy, xx = np.mgrid[0:Hh, 0:Ww].astype(np.float32)
+    sy = np.clip(yy + dy, 0, Hh - 1.001); sx = np.clip(xx + dx, 0, Ww - 1.001)
+    y0 = sy.astype(np.int32); x0 = sx.astype(np.int32)
+    y1 = y0 + 1; x1 = x0 + 1
+    y1[y1 >= Hh] = Hh - 1; x1[x1 >= Ww] = Ww - 1
+    fy = (sy - y0)[..., None]; fx = (sx - x0)[..., None]
+    p00 = arr[y0, x0]; p01 = arr[y0, x1]; p10 = arr[y1, x0]; p11 = arr[y1, x1]
+    out = p00*(1-fy)*(1-fx) + p01*(1-fy)*fx + p10*fy*(1-fx) + p11*fy*fx
+    return out.astype(np.uint8)
+
+class WarpField:
+    def __init__(self, seed, amp_lo=2.0, amp_hi=5.0):
+        rng = random.Random(seed)
+        self.gw, self.gh = 7, 13
+        self.phx = np.array([[rng.random()*6.28 for _ in range(self.gw)] for _ in range(self.gh)], np.float32)
+        self.spx = np.array([[0.35 + rng.random()*0.5 for _ in range(self.gw)] for _ in range(self.gh)], np.float32)
+        self.amp = amp_lo + rng.random()*(amp_hi-amp_lo)
+    def disp(self, t):
+        gx = self.amp * np.sin(2*np.pi*(t*self.spx + self.phx))
+        gy = self.amp * 0.8 * np.cos(2*np.pi*(t*self.spx*0.9 + self.phx*1.3))
+        gx = np.asarray(Image.fromarray(((gx+8)/16*255).astype(np.uint8)).resize((W, H), Image.BILINEAR), np.float32)/255*16 - 8
+        gy = np.asarray(Image.fromarray(((gy+8)/16*255).astype(np.uint8)).resize((W, H), Image.BILINEAR), np.float32)/255*16 - 8
+        return gx, gy
+
 # ---------------- TTS ----------------
 VOICES = {
     'amy': PiperVoice.load('/workspace/viral/voices/en_US-amy-medium.onnx'),
@@ -421,6 +509,7 @@ def render(spec, wav_path, scene_times, scene_cuts, beats):
         f"{OUT}/{spec['id']}.mp4"], stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    warps = [WarpField(hash(spec['id'] + str(i)) % 99999) for i in range(len(spec['scenes']))]
     title_lines = wrap(spec['title'], ttl_font, W-80)
     cap_layers = []
     for si, sc in enumerate(spec['scenes']):
@@ -471,7 +560,11 @@ def render(spec, wav_path, scene_times, scene_cuts, beats):
         if shake: cx += random.randint(-shake, shake); cy += random.randint(-shake, shake)
         cx = max(cw//2, min(base.width-cw//2, cx)); cy = max(ch//2, min(base.height-ch//2, cy))
         frame = base.crop((cx-cw//2, cy-ch//2, cx+cw//2, cy+ch//2)).resize((W, H), Image.BILINEAR)
-        frame = Image.fromarray((np.asarray(frame).astype(np.uint16) * vig[..., None] // 255).astype(np.uint8))
+        arr = (np.asarray(frame).astype(np.uint16) * vig[..., None] // 255).astype(np.uint8)
+        dx, dy = warps[si].disp(t)
+        frame = Image.fromarray(warp_frame(arr, dx, dy))
+        fxname = FXMAP.get(sc['img'].replace('.jpg',''), 'dust')
+        frame = Image.alpha_composite(frame.convert('RGBA'), particle_overlay(fxname, t, si*97 + 3)).convert('RGB')
         # flash at scene start and pose cut
         if t - s0 < 0.12 and si > 0:
             fl = Image.new('RGB', (W, H), (255,255,255))
