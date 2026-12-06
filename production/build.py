@@ -226,7 +226,37 @@ def make_music(style, dur):
             t += bt*4; bar += 1
     return buf[:int(dur*SR)]
 
-MUSIC_VOL = {'wonder':0.5,'jazz':0.6,'trap':0.55,'meme':0.55,'epic':0.8,'chase':0.5,'asmr':0.8,'lofi':0.7}
+def load_music(path, dur, voice_events):
+    raw = subprocess.run([FF, '-v', 'error', '-i', path, '-f', 's16le', '-acodec', 'pcm_s16le',
+                          '-ac', '1', '-ar', str(SR), '-'], capture_output=True).stdout
+    x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
+    need = int((dur + 1) * SR)
+    if len(x) < need: x = np.tile(x, need // len(x) + 1)
+    off = SR * 4  # skip intro silence
+    seg = x[off:off + int(dur * SR)].copy()
+    fade = int(1.2 * SR)
+    seg[-fade:] *= np.linspace(1, 0, fade)
+    # duck under voice
+    mask = np.zeros(len(seg))
+    for s, v in voice_events:
+        a, b = int(s * SR), min(len(seg), int((s + len(v) / SR) * SR))
+        if a < len(seg): mask[a:b] = 1.0
+    k = np.ones(2205) / 2205  # 100ms smoothing
+    mask = np.convolve(mask, k, 'same')
+    return seg * (0.62 - 0.42 * mask)
+
+def find_beats(mix):
+    n = 1024
+    env = np.abs(mix[:len(mix)//n*n].reshape(-1, n)).mean(1)
+    d = np.diff(env, prepend=env[0])
+    thr = np.maximum(0.02, 2.0 * d.std())
+    peaks = []
+    last = -1.0
+    for i in range(1, len(d) - 1):
+        if d[i] > thr and d[i] >= d[i-1] and d[i] >= d[i+1]:
+            t = i * n / SR
+            if t - last > 0.30: peaks.append(t); last = t
+    return peaks
 
 # ---------------- TTS ----------------
 VOICES = {
@@ -312,24 +342,29 @@ def build_audio(spec):
     events = []  # (start_sec, np.float array)
     t = 0.0
     scene_times = []
+    scene_cuts = []
     for i, sc in enumerate(spec['scenes']):
         lead = 0.30 if i == 0 else 0.18
         t += lead
         voice_start = t
         v = tts(sc['line'], spec['voice'], speed=1.05 if spec['voice']=='amy' else 1.0)
         events.append((t, v))
-        t += len(v)/SR + 0.45
-        scene_times.append((voice_start - lead, t))
+        end = t + len(v)/SR + 0.45
+        cut = t - 0.62 * len(v)/SR + 0.30  # switch pose near punchline
+        scene_times.append((voice_start - lead, end))
+        scene_cuts.append(max(voice_start - lead + 0.5, cut))
+        t = end
     total = t + 0.35
     mix = np.zeros(int(total*SR) + SR)
     for s, sig in events: add(mix, s, sig)
-    mus = make_music(spec['music'], total) * MUSIC_VOL[spec['music']]
+    mus = load_music(f"/workspace/viral/music/v{spec['id'][:2]}.mp3", total, events)
     mix[:len(mus)] += mus
     for i, sc in enumerate(spec['scenes']):
         st = scene_times[i][0]
         for name, off in sc['sfx']:
             sig = SFX[name]() if name not in ('applause',) else SFX[name]()
             add(mix, st + off, sig * 0.9)
+    add(mix, scene_cuts[0], riser(0.4) * 0.0) if False else None
     # fade in/out
     fade = int(0.25*SR)
     mix[:fade] *= np.linspace(0, 1, fade); mix[-fade:] *= np.linspace(1, 0, fade)
@@ -339,7 +374,7 @@ def build_audio(spec):
     with wave.open(wav_path, 'wb') as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
         w.writeframes((np.clip(mix, -1, 1) * 32767).astype(np.int16).tobytes())
-    return wav_path, scene_times, total
+    return wav_path, scene_times, scene_cuts, find_beats(mix), total
 
 # ---------------- Video render ----------------
 def cover(img, w, h):
@@ -357,11 +392,17 @@ def wrap(text, font, maxw):
     if cur: lines.append(cur)
     return lines
 
-def render(spec, wav_path, scene_times):
+def render(spec, wav_path, scene_times, scene_cuts, beats):
     prefits = []
     for sc in spec['scenes']:
         im = Image.open(f"{IMG}/{sc['img']}").convert('RGB')
         prefits.append(cover(im, int(W*1.28), int(H*1.28)))
+    prefits_b = []
+    for sc in spec['scenes']:
+        alt = f"{IMG}/{sc['img'].replace('.jpg','b.jpg')}"
+        if not os.path.exists(alt): alt = f"{IMG}/{sc['img']}"
+        im = Image.open(alt).convert('RGB')
+        prefits_b.append(cover(im, int(W*1.28), int(H*1.28)))
     cap_font = ImageFont.truetype(f"{FONT_DIR}/DejaVuSans-Bold.ttf", 46)
     ttl_font = ImageFont.truetype(f"{FONT_DIR}/DejaVuSans-Bold.ttf", 58)
     acc = spec['accent']
@@ -406,28 +447,38 @@ def render(spec, wav_path, scene_times):
         pd.text(((W-wd)/2, ty), ln, font=ttl_font, fill=(20,20,20,255))
         ty += tlh
 
+    import bisect
     for f in range(nf_):
         t = f/FPS
         si = 0
         while si < len(scene_times)-1 and t >= scene_times[si][1]: si += 1
         s0, s1 = scene_times[si]
         p = min(1.0, max(0.0, (t-s0)/max(s1-s0, 0.01)))
-        base = prefits[si]
-        zoom = 1.02 + 0.10*p
+        in_b = t >= scene_cuts[si]
+        base = (prefits_b if in_b else prefits)[si]
+        j = bisect.bisect_right(beats, t) - 1
+        pulse = 0.045 * math.exp(-(t - beats[j]) / 0.10) if j >= 0 else 0.0
+        cutdt = t - scene_cuts[si]
+        cutpunch = 0.05 * math.exp(-cutdt / 0.09) if (in_b and cutdt < 0.3) else 0.0
+        zoom = 1.02 + 0.10*p + pulse + cutpunch
         cw, ch = int(W*1.28/zoom), int(H*1.28/zoom)
         cx = base.width//2 + int(math.sin(si*2.1)*30*(p-0.5))
         cy = base.height//2 + int(math.cos(si*1.7)*20*(p-0.5))
         shake = 0
         for name, off in spec['scenes'][si]['sfx']:
             if name in ('boom','buzzer') and 0 <= t - (s0+off) < 0.2: shake = 8
+        if in_b and cutdt < 0.12: shake = 5
         if shake: cx += random.randint(-shake, shake); cy += random.randint(-shake, shake)
         cx = max(cw//2, min(base.width-cw//2, cx)); cy = max(ch//2, min(base.height-ch//2, cy))
         frame = base.crop((cx-cw//2, cy-ch//2, cx+cw//2, cy+ch//2)).resize((W, H), Image.BILINEAR)
         frame = Image.fromarray((np.asarray(frame).astype(np.uint16) * vig[..., None] // 255).astype(np.uint8))
-        # flash at scene start
+        # flash at scene start and pose cut
         if t - s0 < 0.12 and si > 0:
             fl = Image.new('RGB', (W, H), (255,255,255))
             frame = Image.blend(frame, fl, 0.75*(1 - (t-s0)/0.12))
+        elif in_b and cutdt < 0.10:
+            fl = Image.new('RGB', (W, H), (255,255,255))
+            frame = Image.blend(frame, fl, 0.65*(1 - cutdt/0.10))
         frame = frame.convert('RGBA')
         # title plate: scene 0, pops in
         if si == 0:
@@ -453,7 +504,7 @@ if __name__ == '__main__':
     for spec in SPECS:
         if only and only not in spec['id']: continue
         print('building', spec['id'], flush=True)
-        wav, st, total = build_audio(spec)
-        render(spec, wav, st)
+        wav, st, sc, beats, total = build_audio(spec)
+        render(spec, wav, st, sc, beats)
         os.remove(wav)
         print('  done', round(total,1), 's', flush=True)

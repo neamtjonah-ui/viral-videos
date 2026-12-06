@@ -2,7 +2,7 @@
 
 10 vertical shorts (720x1280, H.264+AAC) built from the formats with the biggest recent view counts: evolution/POV timelapses, AI animal comedy, Group 7, aura farming, "6-7", wholesome chaos.
 
-Every video has: AI-generated scenes, neural voiceover, synthesized sound effects, a custom music track, captions, Ken Burns camera moves, flash cuts, zoom punches and shake-on-impact.
+Every video has: AI-generated scenes with **two poses per scene** (hard-cut to an action/reaction pose at the punchline), neural voiceover, real CC0 soundtrack (FreePD archive, free for commercial use) with automatic ducking under the voice, synthesized sound effects, captions, Ken Burns camera moves, **beat-synced zoom pulses detected from the music**, flash cuts, zoom punches and shake-on-impact.
 
 ## Videos (`videos/`)
 | File | Concept |
@@ -19,7 +19,8 @@ Every video has: AI-generated scenes, neural voiceover, synthesized sound effect
 | 10_six_seven.mp4 | Supermarket 6-7 standoff with a llama cashier |
 
 ## Production kit (`production/`)
-- `build.py` — full pipeline: scripts, Piper TTS, synthesized SFX + music, ffmpeg renderer. Everything is free and offline.
-- `images/` — the 31 AI-generated scene images.
+- `build.py` — full pipeline: scripts, Piper TTS, SFX synth, music loading + ducking, beat detection, ffmpeg renderer. Everything is free and offline.
+- `images/` — the 61 AI-generated scene images (base + action variant per scene).
+- `music/` — the 10 CC0 tracks from the FreePD archive (public domain, monetization-safe).
 
 Voices used (free, download into `production/voices/`): `en_US-amy-medium` and `en_GB-alan-medium` from rhasspy/piper-voices.
